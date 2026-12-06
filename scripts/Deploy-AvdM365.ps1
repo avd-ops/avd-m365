@@ -353,29 +353,29 @@ function Invoke-GraphRequest {
         return @{}
     }
 
-    $azArgs = @('rest', '--method', $Method, '--uri', $Uri, '--output', 'json')
-    $tempFile = $null
-    try {
-        if ($null -ne $Body) {
-            $tempFile = [System.IO.Path]::GetTempFileName()
-            $jsonPayload = $Body | ConvertTo-Json -Depth 20 -Compress
-            Set-Content -LiteralPath $tempFile -Value $jsonPayload -Encoding utf8 -NoNewline
-            $azArgs += @('--headers', 'Content-Type=application/json', '--body', "@$tempFile")
-        }
-        $rawOut = & az @azArgs
-        if ($LASTEXITCODE -ne 0) {
-            throw "az rest $Method $Uri failed with exit code $LASTEXITCODE."
-        }
-        if ([string]::IsNullOrWhiteSpace(($rawOut -join ''))) {
-            return @{}
-        }
-        return (($rawOut -join "`n") | ConvertFrom-Json -AsHashtable)
+    $graphResource = ([uri]$Uri).GetLeftPart([System.UriPartial]::Authority)
+    $token = (& az account get-access-token --resource $graphResource --query accessToken -o tsv 2>&1)
+    if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace(($token | Out-String))) {
+        throw "az account get-access-token --resource $graphResource failed: $($token -join "`n")"
     }
-    finally {
-        if ($null -ne $tempFile -and (Test-Path -LiteralPath $tempFile)) {
-            Remove-Item -LiteralPath $tempFile -Force -ErrorAction SilentlyContinue
+    $iwrParams = @{
+        Method          = $Method
+        Uri             = $Uri
+        Headers         = @{
+            Authorization  = "Bearer $($token.Trim())"
+            'Content-Type' = 'application/json'
         }
+        UseBasicParsing = $true
+        ErrorAction     = 'Stop'
     }
+    if ($null -ne $Body) {
+        $iwrParams['Body'] = ($Body | ConvertTo-Json -Depth 20 -Compress)
+    }
+    $resp = Invoke-WebRequest @iwrParams
+    if ([string]::IsNullOrWhiteSpace($resp.Content)) {
+        return @{}
+    }
+    return ($resp.Content | ConvertFrom-Json -AsHashtable)
 }
 
 function Test-M365SubscribedSku {
